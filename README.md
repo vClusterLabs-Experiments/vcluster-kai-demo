@@ -79,12 +79,12 @@ cd vcluster-kai-demo
 After completing the GKE setup, verify that your cluster has GPU access:
 
 ```bash
-# Check current context
-kubectl config current-context
+kubectl config current-context | sed 's/^/CURRENT_CONTEXT: /'
+```
 
+```bash
 # Test GPU accessibility
-kubectl run gpu-verify \
-  --image=nvidia/cuda:12.2.0-base-ubuntu20.04 \
+kubectl run gpu-verify --image=nvidia/cuda:12.2.0-base-ubuntu20.04 \
   --rm -it --restart=Never \
   --overrides='{"spec":{"runtimeClassName":"nvidia","nodeSelector":{"nvidia.com/gpu.present":"true"}}}' \
   -- nvidia-smi -L
@@ -92,22 +92,44 @@ kubectl run gpu-verify \
 
 You should see output listing available GPUs (e.g., "GPU 0: NVIDIA Tesla T4").
 
-### 3. Install vCluster CLI
+### 3. Install NVIDIA Device Plugin
 
-If you haven't already installed the vCluster CLI:
-
-```bash
-curl -L -o vcluster "https://github.com/loft-sh/vcluster/releases/latest/download/vcluster-linux-amd64"
-sudo install -c -m 0755 vcluster /usr/local/bin
-```
-
-Verify installation:
+Install the NVIDIA device plugin on your GKE cluster:
 
 ```bash
-vcluster --version
+# Install NVIDIA device plugin
+kubectl apply -f https://raw.githubusercontent.com/NVIDIA/k8s-device-plugin/v0.17.4/deployments/static/nvidia-device-plugin.yml
+
+# Wait for device plugin to be ready
+kubectl wait --for=condition=ready pod -n kube-system \
+  -l name=nvidia-device-plugin-ds --timeout=300s
 ```
 
-### 4. Review Configuration Files
+### 4. Create RuntimeClass for NVIDIA Containers
+
+Create a RuntimeClass that will be synced by vCluster:
+
+```bash
+kubectl apply -f - <<EOF
+apiVersion: node.k8s.io/v1
+kind: RuntimeClass
+metadata:
+  name: nvidia
+handler: nvidia
+EOF
+```
+
+Verify the RuntimeClass was created:
+
+```bash
+kubectl get runtimeclass nvidia
+```
+
+### 5. Install vCluster CLI
+
+If you haven't already installed the vCluster CLI, follow the [official installation guide](https://www.vcluster.com/docs/getting-started/setup).
+
+### 6. Review Configuration Files
 
 This repository includes pre-configured manifests in the `manifests/` directory:
 
@@ -190,10 +212,14 @@ This command:
 #### Step 2: Install KAI Scheduler Inside vCluster
 
 ```bash
-# Verify you're connected to the vCluster
-kubectl config current-context  # Should show vcluster_kai-isolated_*
+kubectl config current-context | sed 's/^/CURRENT_CONTEXT: /'
+```
 
-# Install KAI scheduler (v0.7.11 - stable version)
+```bash
+# Connect to vCluster first
+vcluster connect kai-isolated
+
+# Install KAI - it will be THE scheduler for this vCluster
 KAI_VERSION=v0.7.11
 helm upgrade -i kai-scheduler \
   oci://ghcr.io/nvidia/kai-scheduler/kai-scheduler \
@@ -201,52 +227,21 @@ helm upgrade -i kai-scheduler \
   --version $KAI_VERSION \
   --set "global.gpuSharing=true"
 
-# Wait for KAI scheduler to be ready
 kubectl wait --for=condition=ready pod -n kai-scheduler --all --timeout=120s
 ```
 
-#### Step 3: Configure KAI Queues
+#### Step 3: Deploy GPU Workloads and Configure Queues
 
 ```bash
-# Apply queue configuration
+# Apply queues and deploy two pods with different GPU fractions
 kubectl apply -f manifests/queues.yaml
-
-# Verify queues are created
-kubectl get queues
-```
-
-#### Step 4: Deploy GPU Workloads
-
-```bash
-# Deploy two pods with different GPU fractions
 kubectl apply -f manifests/gpu-demo-pod1.yaml
 kubectl apply -f manifests/gpu-demo-pod2.yaml
 
-# Wait for pods to be ready
-kubectl wait --for=condition=ready pod -n default --all --timeout=120s
+kubectl wait --for=condition=ready pod -n default --timeout=120s
 
-# Verify both pods are sharing the GPU
-kubectl get pods -l app=gpu-demo -o custom-columns=\
-NAME:.metadata.name,\
-FRACTION:.metadata.annotations."kai\.scheduler/gpu-fraction",\
-STATUS:.status.phase
-```
-
-**Expected output:**
-```
-NAME         FRACTION   STATUS
-gpu-demo-1   0.1        Running
-gpu-demo-2   0.2        Running
-```
-
-#### Step 5: Test GPU Access in Pods
-
-```bash
-# Test GPU visibility in first pod
-kubectl exec gpu-demo-1 -- nvidia-smi -L
-
-# Test GPU visibility in second pod
-kubectl exec gpu-demo-2 -- nvidia-smi -L
+# Show both pods sharing the GPU
+kubectl get pods -l app=gpu-demo -o custom-columns=NAME:.metadata.name,FRACTION:.metadata.annotations."kai\.scheduler/gpu-fraction",STATUS:.status.phase
 ```
 
 Both pods should report seeing the same GPU, demonstrating fractional GPU sharing.
@@ -255,89 +250,89 @@ Both pods should report seeing the same GPU, demonstrating fractional GPU sharin
 
 This scenario demonstrates how different teams can run different KAI scheduler versions simultaneously.
 
-#### Step 1: Create Multiple vClusters
+#### Step 1: Disconnect and Clean Up Previous vCluster
 
 ```bash
-# Disconnect from current vCluster (if connected)
-vcluster disconnect
-
-# Create vCluster for Team Stable (will use KAI v0.7.11)
-vcluster create team-stable --values manifests/kai-vcluster.yaml --connect=false
-
-# Create vCluster for Team Beta (will use KAI v0.9.3)
-vcluster create team-beta --values manifests/kai-vcluster.yaml --connect=false
-
-# Verify both vClusters are running
-vcluster list
+kubectl config current-context | sed 's/^/CURRENT_CONTEXT: /'
 ```
 
-#### Step 2: Install Different KAI Versions
+```bash
+# Disconnect from vCluster
+vcluster disconnect
+
+# Delete the entire vCluster (timed)
+time vcluster delete kai-isolated --delete-namespace
+```
+
+#### Step 2: Create Multiple vClusters
 
 ```bash
-# Install KAI v0.7.11 in team-stable
+kubectl config current-context | sed 's/^/CURRENT_CONTEXT: /'
+```
+
+```bash
+# Create multiple vClusters for different teams using existing config
+# Team 1: Stable version
+vcluster create team-stable --values manifests/kai-vcluster.yaml --connect=false &
+
+# Team 2: Beta version
+vcluster create team-beta --values manifests/kai-vcluster.yaml --connect=false &
+
+# Wait for both to create
+wait
+```
+
+#### Step 3: Install Different KAI Versions
+
+```bash
+kubectl config current-context | sed 's/^/CURRENT_CONTEXT: /'
+```
+
+```bash
+# Team Stable: v0.7.11 (stable)
 vcluster connect team-stable
 helm upgrade -i kai-scheduler \
   oci://ghcr.io/nvidia/kai-scheduler/kai-scheduler \
   -n kai-scheduler --create-namespace \
-  --version v0.7.11 \
-  --set "global.gpuSharing=true"
-kubectl wait --for=condition=ready pod -n kai-scheduler --all --timeout=120s
-vcluster disconnect
+  --version v0.7.11 --wait &
+STABLE_PID=$!
 
-# Install KAI v0.9.3 in team-beta
+# Team Beta: v0.9.3 (testing new features)
 vcluster connect team-beta
 helm upgrade -i kai-scheduler \
   oci://ghcr.io/nvidia/kai-scheduler/kai-scheduler \
   -n kai-scheduler --create-namespace \
-  --version v0.9.3 \
-  --set "global.gpuSharing=true"
-kubectl wait --for=condition=ready pod -n kai-scheduler --all --timeout=120s
+  --version v0.9.3 --wait &
+BETA_PID=$!
+
+# Wait for both installations
+wait $STABLE_PID $BETA_PID
+
 vcluster disconnect
 ```
 
-#### Step 3: Deploy Workloads to Both Teams
+#### Step 4: Deploy Workloads to Both Teams
 
 ```bash
-# Deploy to team-stable
+kubectl config current-context | sed 's/^/CURRENT_CONTEXT: /'
+```
+
+```bash
+# Deploy to team-stable (30% + 50% GPU allocation)
 vcluster connect team-stable
-kubectl apply -f manifests/queues.yaml
-kubectl apply -f manifests/gpu-demo-pod1.yaml
-kubectl apply -f manifests/gpu-demo-pod2.yaml
-kubectl wait --for=condition=ready pod --all --timeout=120s
+kubectl apply -f manifests/queues.yaml,manifests/gpu-demo-pod1.yaml,manifests/gpu-demo-pod2.yaml
 vcluster disconnect
 
-# Deploy to team-beta
+# Deploy to team-beta (different allocation strategy)
 vcluster connect team-beta
-kubectl apply -f manifests/queues.yaml
-kubectl apply -f manifests/gpu-demo-pod1.yaml
-kubectl apply -f manifests/gpu-demo-pod2.yaml
-kubectl wait --for=condition=ready pod --all --timeout=120s
+kubectl apply -f manifests/queues.yaml,manifests/gpu-demo-pod1.yaml,manifests/gpu-demo-pod2.yaml
 vcluster disconnect
 ```
 
-#### Step 4: Verify Parallel Operations
+#### Step 5: Verify Parallel Operations
 
 ```bash
-# List all vClusters
 vcluster list
-
-# Check team-stable workloads
-vcluster connect team-stable
-kubectl get pods -o wide
-kubectl get pods -l app=gpu-demo -o custom-columns=\
-NAME:.metadata.name,\
-FRACTION:.metadata.annotations."kai\.scheduler/gpu-fraction",\
-STATUS:.status.phase
-vcluster disconnect
-
-# Check team-beta workloads
-vcluster connect team-beta
-kubectl get pods -o wide
-kubectl get pods -l app=gpu-demo -o custom-columns=\
-NAME:.metadata.name,\
-FRACTION:.metadata.annotations."kai\.scheduler/gpu-fraction",\
-STATUS:.status.phase
-vcluster disconnect
 ```
 
 ## Understanding vCluster Resource Footprint
