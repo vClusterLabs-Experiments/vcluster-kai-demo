@@ -1,0 +1,22 @@
+experimental:
+  syncSettings:
+    setOwner: false  # Required for KAI pod-grouper
+
+controlPlane:
+  advanced:
+    virtualScheduler:
+      enabled: true  # Runs scheduler inside vCluster
+
+sync:
+  fromHost:
+    nodes:
+      enabled: true  # Syncs host nodes for label detection
+    runtimeClasses:
+      enabled: true  # Syncs NVIDIA runtime
+    # Auto-enabled with virtual scheduler:
+    csiDrivers:
+      enabled: auto
+    csiNodes:
+      enabled: auto
+    csiStorageCapacities:
+      enabled: auto
